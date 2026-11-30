@@ -7,7 +7,7 @@ Read-only: this script never places or changes an order.
 Uses SnapTrade's newer endpoints (accounts/all, positions/all, orders/all).
 """
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from pathlib import Path
 
@@ -35,6 +35,9 @@ def broker_key(name):
         return "CHASE"
     return (name or "OTHER").upper()
 
+
+FLOW_TYPES = {"CONTRIBUTION", "WITHDRAWAL", "TRANSFER", "EXTERNAL_ASSET_TRANSFER_IN", "EXTERNAL_ASSET_TRANSFER_OUT"}
+INCOME_TYPES = {"DIVIDEND", "SUBSTITUTE_DIVIDEND", "CAPITAL_GAINS_LONG", "CAPITAL_GAINS_SHORT", "INTEREST"}
 
 KIND_LABEL = {"stock": "Equity", "adr": "Equity", "preferred_stock": "Equity", "etf": "ETF",
               "mutualfund": "Fund", "cef": "Fund", "option": "Option", "crypto": "Crypto",
@@ -146,6 +149,14 @@ def main():
     snaps[today] = {a["id"]: round(a["value"], 2) for a in accounts}
     snap_path.write_text(json.dumps(snaps, indent=1))
 
+    # intraday points (one per run) for the 1D / 1W views; keep 8 days
+    intra_path = DATA / "intraday.json"
+    intra = json.loads(intra_path.read_text()) if intra_path.exists() else []
+    now = datetime.now(timezone.utc)
+    intra = [p for p in intra if (now - datetime.fromisoformat(p["t"])).total_seconds() < 8 * 86400]
+    intra.append({"t": now.isoformat(timespec="seconds"), "v": {a["id"]: round(a["value"], 2) for a in accounts}})
+    intra_path.write_text(json.dumps(intra))
+
     # 2) SnapTrade's estimated balance history (free add-on; fetched once a day)
     bf_path = DATA / "backfill.json"
     backfill = json.loads(bf_path.read_text()) if bf_path.exists() else {}
@@ -162,6 +173,48 @@ def main():
         if got:
             backfill = {"_fetched": today, **got}
             bf_path.write_text(json.dumps(backfill, indent=1))
+
+    # 3) transactions (deposits/withdrawals + dividends/interest), refreshed once a day
+    tx_path = DATA / "activities.json"
+    acts = json.loads(tx_path.read_text()) if tx_path.exists() else {}
+    if acts.get("_fetched") != today:
+        got, ok = {}, True
+        start = date.today() - timedelta(days=365)
+        for a in accounts:
+            rows, offset = [], 0
+            try:
+                while True:
+                    page = body(st.account_information.get_account_transactions(
+                        account_id=a["id"], start_date=start, end_date=date.today(), offset=offset, limit=1000, **U))
+                    data = page.get("data", []) if isinstance(page, dict) else (page or [])
+                    for t in data:
+                        typ = str(t.get("type") or "").upper()
+                        if typ in FLOW_TYPES or typ in INCOME_TYPES:
+                            inst = t.get("instrument") or {}
+                            amt = num(t.get("amount"))
+                            if typ in ("EXTERNAL_ASSET_TRANSFER_IN", "EXTERNAL_ASSET_TRANSFER_OUT") and not amt:
+                                amt = num(t.get("units")) * num(t.get("price")) * (1 if typ.endswith("IN") else -1)
+                            rows.append({"date": str(t.get("date"))[:10], "type": typ, "amount": round(amt, 2),
+                                         "symbol": inst.get("symbol") if isinstance(inst, dict) else None})
+                    total = ((page.get("pagination") or {}).get("total") if isinstance(page, dict) else 0) or 0
+                    offset += len(data)
+                    if not data or offset >= total:
+                        break
+            except Exception as e:
+                print(f"transactions unavailable for {a['name']}: {type(e).__name__}")
+                ok = False
+                continue
+            got[a["id"]] = rows
+        if got:
+            acts = {"_fetched": today if ok else acts.get("_fetched", ""), **{k: v for k, v in acts.items() if not k.startswith("_")}, **got}
+            tx_path.write_text(json.dumps(acts))
+    flows, income = [], []
+    for aid, rows in acts.items():
+        if aid.startswith("_"):
+            continue
+        for r in rows:
+            item = {**r, "account_id": aid}
+            (flows if r["type"] in FLOW_TYPES else income).append(item)
 
     merged = {d: v for d, v in backfill.items() if not d.startswith("_")}
     for d, v in snaps.items():          # our exact snapshots override estimates
@@ -184,6 +237,9 @@ def main():
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "accounts": accounts, "positions": positions,
         "orders": orders[:50], "history": history,
+        "flows": sorted(flows, key=lambda r: r["date"]),
+        "income": sorted(income, key=lambda r: r["date"]),
+        "intraday": [{"t": p["t"], "total": round(sum(p["v"].values()), 2), "by_account": p["v"]} for p in intra],
     }
     (DATA / "portfolio.json").write_text(json.dumps(out, indent=2, default=str))
     print(f"Wrote data/portfolio.json: {len(accounts)} accounts, {len(positions)} positions, "

@@ -6,6 +6,3 @@ site/
 __pycache__/
 .venv/
 *.zip
-*.env
-.env*
-!.env.example

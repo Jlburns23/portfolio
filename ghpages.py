@@ -50,7 +50,7 @@ def restore():
     except Exception:
         print("previous bundle not readable with this password; starting history fresh")
         return
-    for name in ("snapshots", "backfill"):
+    for name in ("snapshots", "backfill", "intraday", "activities"):
         if bundle.get(name):
             (STATE / f"{name}.json").write_text(json.dumps(bundle[name]))
     print("history restored")
@@ -65,6 +65,8 @@ def publish():
         "portfolio": portfolio,
         "snapshots": load("snapshots"),
         "backfill": load("backfill"),
+        "intraday": load("intraday") or [],
+        "activities": load("activities"),
         "cfg": {
             "anthropic_key": os.environ.get("ANTHROPIC_API_KEY", ""),
             "finnhub_key": os.environ.get("FINNHUB_API_KEY", ""),

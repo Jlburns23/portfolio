@@ -39,6 +39,35 @@ MARKET = [s.strip().upper() for s in os.environ.get(
 _QCACHE = {}  # symbol -> (fetched_at, quote)
 
 
+def _finnhub_get(path, params):
+    import ssl
+    import urllib.parse
+    import urllib.request
+    try:
+        import certifi
+        ctx = ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        ctx = ssl.create_default_context()
+    url = f"https://finnhub.io/api/v1/{path}?" + urllib.parse.urlencode({**params, "token": os.environ["FINNHUB_API_KEY"]})
+    with urllib.request.urlopen(url, timeout=8, context=ctx) as r:
+        return json.loads(r.read())
+
+
+_SECTORS = {}
+
+
+def sectors(symbols):
+    out = {}
+    for s in [x.upper() for x in symbols if x and len(x) <= 12][:40]:
+        if s not in _SECTORS:
+            try:
+                _SECTORS[s] = (_finnhub_get("stock/profile2", {"symbol": s}) or {}).get("finnhubIndustry") or "Other"
+            except Exception:
+                continue
+        out[s] = _SECTORS[s]
+    return out
+
+
 def finnhub_quote(sym):
     """One Finnhub /quote call, cached 60s. Free tier: 60 calls/minute."""
     import time
@@ -251,6 +280,12 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b)
             return
+        if self.path.startswith("/api/sectors"):
+            if not os.environ.get("FINNHUB_API_KEY"):
+                return self._json({"sectors": {}})
+            from urllib.parse import parse_qs, urlparse
+            syms = parse_qs(urlparse(self.path).query).get("symbols", [""])[0].split(",")
+            return self._json({"sectors": sectors(syms)})
         if self.path.startswith("/api/quotes"):
             if not os.environ.get("FINNHUB_API_KEY"):
                 return self._json({"error": "Add FINNHUB_API_KEY to .env (free at finnhub.io)"}, 400)
