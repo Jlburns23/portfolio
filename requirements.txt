@@ -1,0 +1,2 @@
+snaptrade-python-sdk>=13
+anthropic>=0.40

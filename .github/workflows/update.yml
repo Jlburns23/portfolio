@@ -1,0 +1,72 @@
+name: update
+# Pulls fresh data from SnapTrade, encrypts it with DASH_PASSWORD and publishes
+# it to the gh-pages branch (GitHub Pages). Output is kept silent on purpose:
+# Actions logs on a public repo can be read by anyone.
+on:
+  schedule:
+    - cron: "*/5 13-21 * * 1-5"   # every 5 min, ~9am-5pm ET on weekdays (UTC hours)
+    - cron: "17 */4 * * *"        # every 4 hours otherwise
+  workflow_dispatch: {}           # "Refresh now" button and the Run workflow button
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+permissions:
+  contents: write                 # push to gh-pages
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get last published bundle (for history)
+        run: |
+          mkdir -p prev
+          if git fetch --depth=1 origin gh-pages 2>/dev/null; then
+            git show origin/gh-pages:data.enc.json > prev/data.enc.json 2>/dev/null || true
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+
+      - name: Install
+        run: pip install -q -r requirements-ci.txt
+
+      - name: Restore history
+        env:
+          DASH_PASSWORD: ${{ secrets.DASH_PASSWORD }}
+        run: python ghpages.py restore
+
+      - name: Fetch from SnapTrade (silent)
+        env:
+          SNAPTRADE_CLIENT_ID: ${{ secrets.SNAPTRADE_CLIENT_ID }}
+          SNAPTRADE_CONSUMER_KEY: ${{ secrets.SNAPTRADE_CONSUMER_KEY }}
+          DATA_DIR: state
+        run: python fetch.py > /dev/null 2>&1 || { echo "fetch failed (output hidden; run fetch.py locally to see why)"; exit 1; }
+
+      - name: Encrypt and build site
+        env:
+          DASH_PASSWORD: ${{ secrets.DASH_PASSWORD }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+          CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
+          MARKET_TICKERS: ${{ vars.MARKET_TICKERS }}
+          DATA_DIR: state
+        run: python ghpages.py publish
+
+      - name: Publish to gh-pages (single commit, no history)
+        run: |
+          cd site
+          git init -q -b gh-pages
+          git config user.name "portfolio-bot"
+          git config user.email "portfolio-bot@users.noreply.github.com"
+          git add -A
+          git commit -q -m "update"
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" gh-pages
