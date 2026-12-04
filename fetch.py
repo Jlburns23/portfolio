@@ -59,6 +59,39 @@ def should_skip_auto(force_auto=False):
     return out.exists() and time.time() - out.stat().st_mtime < 6 * 3600
 
 
+def live_prices(symbols):
+    """Current prices from Finnhub (free key). SnapTrade holdings on the Daily plan are a
+    once-a-day snapshot, so each run re-prices positions at live prices instead."""
+    key = os.environ.get("FINNHUB_API_KEY")
+    if not key or not symbols:
+        return {}
+    import re
+    import ssl
+    import urllib.parse
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+    try:
+        import certifi
+        ctx = ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        ctx = ssl.create_default_context()
+    out = {}
+
+    def one(sym):
+        try:
+            url = "https://finnhub.io/api/v1/quote?" + urllib.parse.urlencode({"symbol": sym, "token": key})
+            with urllib.request.urlopen(url, timeout=8, context=ctx) as r:
+                q = json.loads(r.read())
+            if q and q.get("c"):
+                out[sym] = {"price": float(q["c"]), "prev_close": float(q.get("pc") or 0)}
+        except Exception:
+            pass
+    syms = [s for s in symbols if re.fullmatch(r"[A-Z.]{1,6}", s or "")][:45]
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        list(ex.map(one, syms))
+    return out
+
+
 def main():
     if should_skip_auto():
         print("outside market hours and data is fresh; skipping")
@@ -140,6 +173,29 @@ def main():
                 })
         except Exception as e:  # some brokers don't expose orders
             print(f"orders skipped for {a.get('display_name')}: {e}")
+
+    # ---- live repricing: SnapTrade's cached prices -> current market prices
+    quotable = {p["symbol"] for p in positions if p["asset_type"] in ("Equity", "ETF", "Fund")}
+    live = live_prices(quotable)
+    by_id = {a["id"]: a for a in accounts}
+    for p in positions:
+        q = live.get(p["symbol"])
+        if not q or p["symbol"] not in quotable or not p["units"]:
+            continue
+        old_mv = p["market_value"]
+        p["snaptrade_price"] = p["price"]
+        p["price"] = q["price"]
+        p["prev_close"] = q["prev_close"]
+        p["market_value"] = p["units"] * q["price"]
+        if p["avg_cost"]:
+            p["unrealized_pnl"] = p["market_value"] - p["units"] * p["avg_cost"]
+        a = by_id.get(p["account_id"])
+        if a:
+            a["value"] += p["market_value"] - old_mv
+    for a in accounts:
+        mine = [p for p in positions if p["account_id"] == a["id"]]
+        a["unrealized_pnl"] = sum(p["unrealized_pnl"] for p in mine)
+    prices_live = bool(live)
 
     # ---- history
     # 1) our own daily snapshots (exact, one per day, latest run wins)
@@ -234,6 +290,7 @@ def main():
 
     out = {
         "source": "snaptrade",
+        "prices": "live" if prices_live else "snaptrade",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "accounts": accounts, "positions": positions,
         "orders": orders[:50], "history": history,

@@ -47,6 +47,7 @@ jobs:
         env:
           SNAPTRADE_CLIENT_ID: ${{ secrets.SNAPTRADE_CLIENT_ID }}
           SNAPTRADE_CONSUMER_KEY: ${{ secrets.SNAPTRADE_CONSUMER_KEY }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
           DATA_DIR: state
         run: python fetch.py > /dev/null 2>&1 || { echo "fetch failed (output hidden; run fetch.py locally to see why)"; exit 1; }
 

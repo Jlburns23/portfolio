@@ -56,3 +56,22 @@ Open `https://YOURNAME.github.io/portfolio/` in Safari and enter your passphrase
 - **Updating the dashboard later:** copy in the new files, then run `git add . && git commit -m update && git push`.
 - **Changing your passphrase:** run `gh secret set DASH_PASSWORD`, then click Refresh. Every device will ask for the new passphrase. History carries over only if the old one still opens the last file, so it starts fresh after a change.
 - **If the Mac auto-start is installed:** run `./uninstall_autostart.sh`, since GitHub does the fetching now.
+
+## Make the 5-minute updates reliable (free, recommended)
+GitHub's built-in schedule often runs late or skips runs, especially every-5-minute ones. A free outside scheduler can start the update on time instead, using your Refresh token.
+
+1. Sign up at https://cron-job.org (free).
+2. Click **Create cronjob** and fill it in:
+   - **URL:** `https://api.github.com/repos/YOURNAME/portfolio/actions/workflows/update.yml/dispatches`
+   - **Schedule:** every 5 minutes, Monday–Friday, 9:00–16:59, time zone **America/New_York**
+   - **Advanced → Request method:** `POST`
+   - **Advanced → Headers:**
+     - `Authorization`: `Bearer YOUR_DISPATCH_TOKEN`
+     - `Accept`: `application/vnd.github+json`
+   - **Advanced → Request body:** `{"ref":"main"}`
+3. Save, then click **Test run**. It should return **204**.
+
+The token can only start this one workflow, so it can't read your data. GitHub's own schedule stays on as a backup.
+
+## Why prices move every 5 minutes but holdings don't
+SnapTrade refreshes your holdings and cash from your brokers **once a day**. Each run re-prices your positions with live Finnhub prices, so your value, the Today figures and the 1D chart move all day. New trades or deposits show up after SnapTrade's next daily sync.

@@ -520,9 +520,18 @@ let HERO={total:0,cost:0}, ALLOC_MODE=null, NW_POINTS=[];
 
 /* ---- series for the net-worth chart, by range ---- */
 function seriesFor(range){
-  const ids=VIEW.accounts.map(a=>a.id), sum=p=>VIEW.all?p.total:ids.reduce((s,id)=>s+(+(p.by_account||{})[id]||0),0);
+  const ids=VIEW.accounts.map(a=>a.id), sum=p=>p.by_account?ids.reduce((s,id)=>s+(+p.by_account[id]||0),0):p.total;
   const intra=(DATA.intraday||[]).map(p=>({t:new Date(p.t),total:sum(p),by_account:p.by_account,intraday:true}));
+  // add a live "now" point from current quotes so 1D/1W end at today's real value
+  const lv=liveAccountValues();
+  if(lv&&intra.length){
+    const ba={...intra[intra.length-1].by_account,...lv};
+    intra.push({t:new Date(),total:ids.reduce((s,id)=>s+(+ba[id]||0),0),by_account:ba,intraday:true,live:true});
+  }
   if(range==="1D"&&intra.length){const days=[...new Set(intra.map(p=>etDate(p.t)))].reverse();
+    const today=etDate(new Date());
+    if(days[0]===today){const base=[...intra].reverse().find(p=>etDate(p.t)<today);const pts=(base?[base]:[]).concat(intra.filter(p=>etDate(p.t)===today));
+      if(pts.length>=2) return {pts,kind:"1D",label:"today"};}
     for(const day of days){const pts=intra.filter(p=>etDate(p.t)===day);if(pts.length>=2)return {pts,kind:"1D",label:day===etDate(new Date())?"today":"on "+new Date(day+"T12:00:00").toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})};}}
   if(range==="1W"){const cut=Date.now()-7*864e5;const pts=intra.filter(p=>+p.t>=cut);if(pts.length>=8)return {pts,kind:"1W",label:"past week"};}
   let H=VIEW.history.map(h=>({t:new Date(h.date+"T16:00:00"),date:h.date,total:h.total,by_account:h.by_account}));
@@ -588,6 +597,13 @@ function perf(pts){
   let g=1; for(let i=1;i<pts.length;i++){const prev=pts[i-1].total;if(prev>0.5){const fl=ptDay(pts[i])!==ptDay(pts[i-1])?flowSum(ptDay(pts[i-1]),ptDay(pts[i])):0;g*=(pts[i].total-fl)/prev;}}
   return {start,end,net,gain:end-start-net,twr:g-1,known:Array.isArray(DATA.flows)};
 }
+function liveAccountValues(){
+  if(!DATA||!Object.keys(QUOTES).length) return null; const out={}; let n=0;
+  DATA.accounts.forEach(a=>{let v=a.value;
+    DATA.positions.forEach(p=>{if(p.account_id!==a.id||["Option","Crypto"].includes(p.asset_type))return;const q=QUOTES[p.symbol];
+      if(q&&q.price){v+=p.units*(q.price-p.price);n++;}});out[a.id]=v;});
+  return n?out:null;
+}
 function liveToday(P){
   if(!Object.keys(QUOTES).length||DATA.source==="sample"&&!QUOTES_OK) return null;
   let chg=0,n=0; P.forEach(p=>{const q=QUOTES[p.symbol]; if(q&&q.change!=null&&p.asset_type!=="Option"){chg+=q.change*p.units;n++;}});
@@ -602,7 +618,7 @@ function updateFreshness(){
   const ago=age<1?"just now":age<60?Math.round(age)+"m ago":age<1440?Math.round(age/60)+"h ago":Math.round(age/1440)+"d ago";
   const stale=mkt&&age>30;
   b.className="badge "+(stale?"stale":"live"); b.textContent=(stale?"▲ STALE · ":"● LIVE · ")+ago;
-  b.title=stale?"No update for "+Math.round(age)+" minutes during market hours. Press Refresh, or check the repo's Actions tab.":"Account data from SnapTrade, updated "+ago;
+  b.title=stale?"No update for "+Math.round(age)+" minutes during market hours. Press Refresh, or check the repo's Actions tab.":"Last update "+ago+". Prices are live; holdings and cash sync from your brokers once a day.";
 }
 setInterval(updateFreshness,60000);
 
@@ -697,8 +713,9 @@ function render(){
   TAPE_SYMS=syms; renderTape();
 
   // hero
-  $("hero").textContent=usd(total,2);
-  HERO={total,cost};
+  const lvA=liveAccountValues(), shown=lvA?A.reduce((s,a)=>s+(lvA[a.id]??a.value),0):total;
+  $("hero").textContent=usd(shown,2); $("c-net").textContent=usd(shown);
+  HERO={total:shown,cost};
 
   drawNetWorth(); drawAlloc(total); drawAssetMix(P,cash,total); renderHeroSub(); drawIncome();
   $("k-pos").textContent=P.length; $("k-cashw").textContent=(cash/total*100).toFixed(1)+"%";
@@ -780,7 +797,7 @@ function drawNetWorth(){
   for(let i=0;i<=4;i++){const v=lo-pad+i*((hi+pad)-(lo-pad))/4;
     el("line",{x1:m.l,x2:W-m.r,y1:y(v),y2:y(v),stroke:"#18213a"},svg);
     el("text",{x:m.l-6,y:y(v)+3,fill:"#5d6987","font-size":9,"text-anchor":"end"},svg).textContent=axisUsd(v,(hi-lo));}
-  const fmtX=h=>ser.kind==="1D"?h.t.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit",timeZone:"America/New_York"})
+  const fmtX=h=>ser.kind==="1D"&&etDate(h.t)!==etDate(H[H.length-1].t)?"Prev close":ser.kind==="1D"?h.t.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit",timeZone:"America/New_York"})
     :ser.kind==="1W"?h.t.toLocaleDateString("en-US",{weekday:"short",timeZone:"America/New_York"})
     :new Date(h.date+"T12:00:00").toLocaleDateString("en-US",{month:"short",day:"numeric"});
   const nLab=W<520?4:6, step=Math.max(1,Math.floor(H.length/nLab)); let lastLab="";
@@ -803,7 +820,7 @@ function drawNetWorth(){
     dot.setAttribute("cx",xs[i]);dot.setAttribute("cy",y(h.total));dot.setAttribute("visibility","visible");
     const ids=VIEW.accounts.map(a=>a.id), rows=ids.length>1?ids.map(id=>[id,+(h.by_account||{})[id]||0]).filter(r=>Math.abs(r[1])>=0.005).sort((a,b)=>b[1]-a[1])
       .map(([id,v])=>{const a=DATA.accounts.find(x=>x.id===id);return `<div><span class="sw" style="background:${acctColor(id)}"></span>${esc(a?acctName(a):id)} <b style="float:right;margin-left:12px">${usd(v)}</b></div>`}).join(""):"";
-    const when=intraday?h.t.toLocaleString("en-US",{weekday:"short",hour:"numeric",minute:"2-digit",timeZone:"America/New_York"}):h.date;
+    const when=(h.live?"Now (live) · ":"")+(intraday?h.t.toLocaleString("en-US",{weekday:"short",hour:"numeric",minute:"2-digit",timeZone:"America/New_York"}):h.date);
     const c0=H[0].total, dlt=h.total-c0;
     const depRow=showDep?`<div class="k">Start + net deposits: ${usd(dep[i])}<br>Investment gain: <span class="${cls(h.total-dep[i])}">${susd(h.total-dep[i])}</span></div>`:"";
     showTip(ev.touches?ev.touches[0]:ev,`<div class="k">${when}</div><div style="font-size:14px;font-weight:700">${usd(h.total,2)}</div><div class="${cls(dlt)}">${susd(dlt)} vs start</div>${depRow}${rows}`);};
